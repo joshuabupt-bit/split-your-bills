@@ -133,7 +133,11 @@
   function tripRow(g) {
     const s = C.reduce(g.events);
     const note = g.autoArchived ? ' · 已结清超过 30 天' : g.gone ? ' · 表格已删除' : g.lost ? ' · 无法访问' : S.configured() && !g.sheetId ? ' · 仅本机' : '';
-    return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔${note}</small></span>›</button>`;
+    // 待结算总额 = 结清整个账本需要转账的金额合计
+    const due = C.settle(C.balances(s)).reduce((a, t) => a + t.cents, 0);
+    const amount = due ? `<span class="num due"><small>待结算</small>${C.yuan(due)}</span>`
+      : '<span class="num due"><small>无需结算</small></span>';
+    return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔${note}</small></span>${amount}›</button>`;
   }
 
   function renderHome() {

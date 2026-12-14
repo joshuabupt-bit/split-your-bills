@@ -21,6 +21,7 @@ a.row{color:var(--brand);text-decoration:none}
 .row .grow{flex:1;min-width:0;overflow-wrap:anywhere}
 .row small{display:block;color:var(--mute)}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.due{text-align:right}
 .neg{color:var(--bad)}.pos{color:var(--brand)}
 .line{display:flex;gap:8px}.line input{flex:1}
 .empty{color:var(--mute);padding:14px;margin:0}
