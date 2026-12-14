@@ -34,3 +34,13 @@ test('已删成员仍被账目引用时保留', () => {
   const e = { id: 'x', ts: 3, type: 'expense', entity: 'e', data: { payer: 'm', parts: { m: 1 }, mode: 'equal', cents: 1, at: 1 } };
   assert.equal(C.reduce([m('1', 1), m('2', 2, true), e]).members[0].name, 'A');
 });
+test('自动归档:结清且 30 天无改动', () => {
+  const day = 864e5, ev = (id, type, data, ts = 0) => ({ id, ts, type, entity: id, data });
+  const m = ['a', 'b'].map(i => ev(i, 'member', { name: i, at: 1 }));
+  const bill = ev('e', 'expense', { payer: 'a', mode: 'equal', cents: 100, parts: { a: 1, b: 1 }, at: 1 });
+  const paid = ev('p', 'expense', { payer: 'b', mode: 'amount', cents: 50, parts: { a: 50 }, at: 2, transfer: true });
+  assert.equal(C.dormant([...m, bill, paid], 31 * day), true);
+  assert.equal(C.dormant([...m, bill, paid], 29 * day), false);
+  assert.equal(C.dormant([...m, bill], 31 * day), false);   // 未结清
+  assert.equal(C.dormant(m, 31 * day), false);              // 没记过账
+});

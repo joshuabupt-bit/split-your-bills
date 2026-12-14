@@ -111,7 +111,9 @@
     });
     $('#addE').onclick = () => s.members.length ? editExpense(g, s) : toast('请先添加成员');
     $('#archive').onclick = () => {
-      g.archived = !g.archived; save();
+      g.archived = !g.archived; delete g.autoArchived;
+      if (!g.archived) g.keepTs = C.lastUpdate(g.events);
+      save();
       if (g.archived) current = null;
       render(); toast(g.archived ? '已归档' : '已取消归档');
     };
@@ -127,19 +129,25 @@
 
   function tripRow(g) {
     const s = C.reduce(g.events);
-    const note = g.gone ? ' · 表格已删除' : g.lost ? ' · 无法访问' : S.configured() && !g.sheetId ? ' · 仅本机' : '';
+    const note = g.autoArchived ? ' · 已结清超过 30 天' : g.gone ? ' · 表格已删除' : g.lost ? ' · 无法访问' : S.configured() && !g.sheetId ? ' · 仅本机' : '';
     return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔${note}</small></span>›</button>`;
   }
 
   function renderHome() {
     $('#title').textContent = 'split-your-bills';
+    autoArchive();
+    const active = db.groups.filter(g => !g.archived);
+    const section = (title, list) => list.length
+      ? `<h2>${title}</h2><div class="card">${list.map(tripRow).join('')}</div>` : '';
     app.innerHTML = `
       ${S.configured() ? '<button class="primary" id="syncAll"></button>' : ''}
-      <h2>我的旅程 / 分组</h2>
-      <div class="card">${db.groups.filter(g => !g.archived).map(tripRow).join('') || '<p class="empty">还没有旅程,在下面创建一个</p>'}</div>
-      <form class="line" id="addG" style="margin-top:8px"><input name="n" placeholder="例如:京都五日" maxlength="30" required><button>创建</button></form>
+      <h2>新建旅程 / 分组</h2>
+      <form class="line" id="addG"><input name="n" placeholder="例如:京都五日" maxlength="30" required><button>创建</button></form>
       ${S.configured() ? `<h2>加入朋友的账本</h2>
         <form class="line" id="joinF"><input name="l" placeholder="粘贴邀请链接" required><button>加入</button></form>` : ''}
+      ${section('我创建的', active.filter(isMine))}
+      ${section('我参与的', active.filter(g => !isMine(g)))}
+      ${active.length ? '' : '<p class="hint">暂无进行中的旅程</p>'}
       ${db.groups.some(g => g.archived) ? `<details><summary>已归档(${db.groups.filter(g => g.archived).length})</summary>
         <div class="card">${db.groups.filter(g => g.archived).map(tripRow).join('')}</div></details>` : ''}
       <p class="hint"><a href="about.html">关于</a> · <a href="privacy.html">隐私政策</a></p>`;
@@ -170,12 +178,12 @@
       try {
         const events = await S.join(sheetId);
         if (!C.reduce(events).name) throw new Error('这不是分账账本');
-        g = { id: uid(), sheetId, events };
+        g = { id: uid(), sheetId, events, owned: await checkOwner(sheetId) };
         db.groups.unshift(g); save();
       } catch (e) { toast(e.message); return false; }
     }
     history.replaceState(null, '', location.pathname);
-    if (g.archived) { delete g.archived; save(); }
+    if (g.archived) { delete g.archived; delete g.autoArchived; g.keepTs = C.lastUpdate(g.events); save(); }
     dlg.close(); current = g.id; render();
     toast('已加入账本');
     return true;
@@ -192,7 +200,7 @@
     // 建表成功后立刻记住 ID,后续步骤失败时重试不会重复建表
     const job = { sheetId: g.sheetId, viewsStale: g.viewsStale, events: g.events.slice(),
       onCreated: () => { g.sheetId = job.sheetId; save(); },
-      onViews: stale => { g.viewsStale = stale; save(); }, ownerId: g.ownerId };
+      onViews: stale => { g.viewsStale = stale; save(); }, ownerId: g.ownerId, owned: g.owned };
     const sent = new Set(job.events.map(e => e.id));
     let merged;
     try { merged = await S.sync(job, force); }
@@ -203,12 +211,28 @@
       if (g.dirty) { g.gone = true; save(); } else drop(g);
       return 'gone';
     }
-    g.ownerId = job.ownerId; delete g.lost; delete g.gone;
+    g.ownerId = job.ownerId; g.owned = job.owned ?? g.owned; delete g.lost; delete g.gone;
     // 同步期间新记的账要保留
     const have = new Set(merged.map(e => e.id));
     const added = g.events.filter(e => !have.has(e.id));
     g.events = [...merged, ...added]; g.dirty = added.length > 0; save();
     return merged.some(e => !sent.has(e.id));
+  }
+
+  const checkOwner = async id => { try { return await S.isOwner(id); } catch { return false; } };
+  // 尚未向 Google 查过的旧数据:本机创建的算自己的
+  const isMine = g => g.owned ?? g.ownerId !== null;
+
+  function autoArchive() {
+    let changed = false;
+    for (const g of db.groups) {
+      const due = C.dormant(g.events, Date.now());
+      // 用户手动取消归档后,在有新记录之前不再自动归档
+      if (due && !g.archived && g.keepTs !== C.lastUpdate(g.events)) { g.archived = g.autoArchived = true; changed = true; }
+      // 自动归档的账本有了新账,移回列表
+      else if (!due && g.autoArchived) { delete g.archived; delete g.autoArchived; changed = true; }
+    }
+    if (changed) save();
   }
 
   function drop(g) { db.groups = db.groups.filter(x => x !== g); save(); }
@@ -230,7 +254,7 @@
         try {
           const events = await S.load(sheetId);
           if (!C.reduce(events).name) continue;
-          db.groups.push({ id: uid(), sheetId, events }); found++; save();
+          db.groups.push({ id: uid(), sheetId, events, owned: await checkOwner(sheetId) }); found++; save();
         } catch (e) {
           if (e.status !== 400 && e.status !== 404) failures++; // 400/404:不是账本,跳过
         }

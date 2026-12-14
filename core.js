@@ -95,7 +95,14 @@
     return out;
   }
 
-  const api = { toCents, yuan, shares, reduce, balances, settle };
+  const lastUpdate = events => events.reduce((m, e) => Math.max(m, e.ts), 0);
+  // 记过账、已结清、且超过 30 天没有任何改动
+  function dormant(events, now) {
+    const s = reduce(events);
+    return s.expenses.length > 0 && now - lastUpdate(events) > 30 * 864e5 && !settle(balances(s)).length;
+  }
+
+  const api = { lastUpdate, dormant, toCents, yuan, shares, reduce, balances, settle };
   if (typeof module !== 'undefined') module.exports = api;
   else root.Core = api;
 })(this);

@@ -137,7 +137,10 @@
     try { info = await meta(group.sheetId); }
     catch (e) { if (e.status !== 403 && e.status !== 404) throw e; }
     if (info?.trashed) throw gone();
-    if (info) group.ownerId = info.ownedByMe ? await me() : null;
+    if (info) {
+      group.owned = !!info.ownedByMe;
+      group.ownerId = info.ownedByMe ? await me() : null;
+    }
     let remote;
     try { remote = await read(group.sheetId); }
     catch (e) {
