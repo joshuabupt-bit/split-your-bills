@@ -29,11 +29,20 @@
     autoSoon();
   }
 
+  function addSignOut() {
+    if (!S.configured() || !S.signedIn()) return;
+    app.insertAdjacentHTML('beforeend', '<button class="link" id="signOut">退出 Google 账户 / 切换账户</button>');
+    $('#signOut').onclick = () => {
+      if (!confirm('退出当前 Google 账户?本机账目会保留,下次同步时可以选择另一个账户。')) return;
+      S.signOut(); failed = false; render(); toast('已退出,下次登录时选择账户');
+    };
+  }
+
   function render() {
     const g = db.groups.find(x => x.id === current);
     $('#back').hidden = !g;
     $('#syncBtn').hidden = !g || !S.configured();
-    if (!g) return renderHome();
+    if (!g) { renderHome(); return addSignOut(); }
     const s = C.reduce(g.events);
     const name = i => esc(s.members.find(m => m.id === i)?.name || '?');
     const bal = C.balances(s), plan = C.settle(bal);
@@ -97,6 +106,7 @@
     $('#addE').onclick = () => s.members.length ? editExpense(g, s) : toast('请先添加成员');
     const inv = $('#invite');
     if (inv) inv.onclick = () => inviteDialog(g);
+    addSignOut();
   }
 
   function renderHome() {

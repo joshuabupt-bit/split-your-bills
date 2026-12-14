@@ -12,6 +12,19 @@
   // 为 true 时调用接口不会弹出登录窗口
   const ready = () => !!token && Date.now() < expires;
 
+  // 记住是否登录过;退出后下次登录要显示账户选择列表
+  const SIGNED = 'fenzhang.signed', CHOOSE = 'fenzhang.choose';
+  const flag = (k, v) => {
+    try {
+      if (v === undefined) return !!localStorage.getItem(k);
+      v ? localStorage.setItem(k, '1') : localStorage.removeItem(k);
+    } catch {}
+    return false;
+  };
+  const signedIn = () => !!token || flag(SIGNED);
+  // 只丢弃本机令牌,不撤销授权,这样换回原账户时仍能打开原来的账本
+  function signOut() { token = null; expires = 0; keep(); flag(SIGNED, false); flag(CHOOSE, true); }
+
   const loaded = {};
   const script = src => (loaded[src] ||= new Promise((ok, no) => {
     const s = document.createElement('script');
@@ -34,10 +47,10 @@
           if (r.error) return no(new Error('登录失败:' + r.error));
           if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE))
             return no(new Error('登录时请勾选文件访问权限'));
-          token = r.access_token; expires = Date.now() + (r.expires_in - 60) * 1000; keep(); ok(token);
+          token = r.access_token; expires = Date.now() + (r.expires_in - 60) * 1000; keep(); flag(SIGNED, true); flag(CHOOSE, false); ok(token);
         },
         error_callback: () => no(new Error('登录窗口被关闭或拦截,请用 Safari / Chrome 打开后重试'))
-      }).requestAccessToken();
+      }).requestAccessToken(flag(CHOOSE) ? { prompt: 'select_account' } : {});
     });
   }
 
@@ -110,7 +123,15 @@
     await auth();
     group.sheetId ||= await create(window.Core.reduce(group.events).name);
     group.onCreated?.();
-    const remote = await read(group.sheetId);
+    let remote;
+    try { remote = await read(group.sheetId); }
+    catch (e) {
+      if (e.status !== 403 && e.status !== 404) throw e;
+      const denied = new Error('当前 Google 账户打不开这个账本,请换回原账户,或让账本主人邀请此账户');
+      if (!force) throw denied;
+      try { await pick(group.sheetId); remote = await read(group.sheetId); }
+      catch { throw denied; }
+    }
     const have = new Set(remote.map(e => e.id));
     const mine = group.events.filter(e => !have.has(e.id));
     if (mine.length) await append(group.sheetId, mine);
@@ -161,5 +182,5 @@
     }
   }
 
-  window.Sync = { preload, ready, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
+  window.Sync = { preload, ready, signedIn, signOut, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
 })();
