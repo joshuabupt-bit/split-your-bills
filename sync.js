@@ -4,7 +4,7 @@
   const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
   const HEAD = ['事件ID', '时间戳', '类型', '对象ID', '已删除', '数据(JSON)'];
   const cfg = () => window.CONFIG || {};
-  let token = null, expires = 0;
+  let token = null, expires = 0, myId = null;
   // 令牌只保存在本次会话,刷新页面后仍可自动同步
   const TK = 'fenzhang.token';
   try { [token, expires] = JSON.parse(sessionStorage.getItem(TK)) || [null, 0]; } catch {}
@@ -23,7 +23,7 @@
   };
   const signedIn = () => !!token || flag(SIGNED);
   // 只丢弃本机令牌,不撤销授权,这样换回原账户时仍能打开原来的账本
-  function signOut() { token = null; expires = 0; keep(); flag(SIGNED, false); flag(CHOOSE, true); }
+  function signOut() { myId = null; token = null; expires = 0; keep(); flag(SIGNED, false); flag(CHOOSE, true); }
 
   const loaded = {};
   const script = src => (loaded[src] ||= new Promise((ok, no) => {
@@ -47,7 +47,7 @@
           if (r.error) return no(new Error('登录失败:' + r.error));
           if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE))
             return no(new Error('登录时请勾选文件访问权限'));
-          token = r.access_token; expires = Date.now() + (r.expires_in - 60) * 1000; keep(); flag(SIGNED, true); flag(CHOOSE, false); ok(token);
+          myId = null; token = r.access_token; expires = Date.now() + (r.expires_in - 60) * 1000; keep(); flag(SIGNED, true); flag(CHOOSE, false); ok(token);
         },
         error_callback: () => no(new Error('登录窗口被关闭或拦截,请用 Safari / Chrome 打开后重试'))
       }).requestAccessToken(flag(CHOOSE) ? { prompt: 'select_account' } : {});
@@ -119,15 +119,33 @@
   }
 
   // 拉取 → 只追加本机独有的记录 → 重新生成报表
+  const DRIVE = 'https://www.googleapis.com/drive/v3';
+  const me = async () => (myId ||= (await call(DRIVE + '/about?fields=user(permissionId)')).user.permissionId);
+  const meta = id => call(`${DRIVE}/files/${id}?fields=trashed,ownedByMe`);
+  const gone = () => Object.assign(new Error('Google 表格已删除'), { gone: true });
+
+  async function isOwner(id) { await auth(); return !!(await meta(id)).ownedByMe; }
+  // 移到回收站,30 天内可在 Google Drive 里恢复
+  async function trash(id) { await auth(); await call(`${DRIVE}/files/${id}`, 'PATCH', { trashed: true }); }
+
   async function sync(group, force) {
     await auth();
     group.sheetId ||= await create(window.Core.reduce(group.events).name);
     group.onCreated?.();
+    // 回收站里的表格仍可读写,要单独检查
+    let info = null;
+    try { info = await meta(group.sheetId); }
+    catch (e) { if (e.status !== 403 && e.status !== 404) throw e; }
+    if (info?.trashed) throw gone();
+    if (info) group.ownerId = info.ownedByMe ? await me() : null;
     let remote;
     try { remote = await read(group.sheetId); }
     catch (e) {
       if (e.status !== 403 && e.status !== 404) throw e;
+      // 建表人自己都查不到,说明已被彻底删除;其他情况可能只是没有权限
+      if (e.status === 404 && group.ownerId && group.ownerId === await me()) throw gone();
       const denied = new Error('当前 Google 账户打不开这个账本,请换回原账户,或让账本主人邀请此账户');
+      denied.lost = true;
       if (!force) throw denied;
       try { await pick(group.sheetId); remote = await read(group.sheetId); }
       catch { throw denied; }
@@ -197,5 +215,5 @@
     }
   }
 
-  window.Sync = { preload, ready, signedIn, signOut, list, load: read, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
+  window.Sync = { preload, ready, signedIn, signOut, isOwner, trash, list, load: read, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
 })();

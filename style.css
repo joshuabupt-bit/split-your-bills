@@ -38,3 +38,4 @@ dialog label>input,dialog label>select{display:block;width:100%;margin-top:4px;c
 #toast{position:fixed;left:16px;right:16px;bottom:24px;margin:auto;max-width:440px;padding:10px 14px;border-radius:10px;background:var(--fg);color:var(--bg);text-align:center;z-index:9}
 [hidden]{display:none!important}
 a{color:var(--brand)}
+summary{margin:20px 0 6px;font-size:14px;color:var(--mute);cursor:pointer}

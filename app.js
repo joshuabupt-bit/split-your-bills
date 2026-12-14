@@ -41,7 +41,7 @@
   function render() {
     const g = db.groups.find(x => x.id === current);
     $('#back').hidden = !g;
-    $('#syncBtn').hidden = !g || !S.configured();
+    $('#syncBtn').hidden = !g || !S.configured() || !!g.gone;
     if (!g) { renderHome(); return addSignOut(); }
     const s = C.reduce(g.events);
     const name = i => esc(s.members.find(m => m.id === i)?.name || '?');
@@ -73,7 +73,13 @@
       ${S.configured() ? `<h2>共享</h2><div class="card">
         <button class="row" id="invite">邀请朋友一起记账</button>
         ${g.sheetId ? `<a class="row" target="_blank" rel="noopener" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.sheetId)}">打开 Google 表格</a>` : ''}</div>`
-        : '<p class="hint">当前为本机模式。按 README 配置 Google 后即可同步和邀请。</p>'}`;
+        : '<p class="hint">当前为本机模式。按 README 配置 Google 后即可同步和邀请。</p>'}
+      <h2>管理</h2>
+      ${g.gone ? '<p class="hint">Google 表格已删除,这里只剩本机记录。</p>' : g.lost ? '<p class="hint">当前账户打不开这个表格:可能已被删除,或需要换账户。</p>' : ''}
+      <div class="card">
+        <button class="row" id="archive">${g.archived ? '取消归档' : '归档(收进首页的“已归档”)'}</button>
+        ${g.gone || g.lost ? '<button class="row danger" id="remove">从本机移除</button>' : ''}
+        ${g.gone ? '' : `<button class="row danger" id="delete">删除账本</button>`}</div>`;
 
     if (keepName) {
       const i = $('#addM input'); i.value = keepName.v;
@@ -104,9 +110,25 @@
       render();
     });
     $('#addE').onclick = () => s.members.length ? editExpense(g, s) : toast('请先添加成员');
+    $('#archive').onclick = () => {
+      g.archived = !g.archived; save();
+      if (g.archived) current = null;
+      render(); toast(g.archived ? '已归档' : '已取消归档');
+    };
+    const leave = () => { drop(g); current = null; render(); };
+    if ($('#remove')) $('#remove').onclick = () => {
+      if (confirm('从本机移除这个账本?未上传的记录会丢失。')) leave();
+    };
+    if ($('#delete')) $('#delete').onclick = () => deleteGroup(g, s.name, leave);
     const inv = $('#invite');
     if (inv) inv.onclick = () => inviteDialog(g);
     addSignOut();
+  }
+
+  function tripRow(g) {
+    const s = C.reduce(g.events);
+    const note = g.gone ? ' · 表格已删除' : g.lost ? ' · 无法访问' : S.configured() && !g.sheetId ? ' · 仅本机' : '';
+    return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔${note}</small></span>›</button>`;
   }
 
   function renderHome() {
@@ -114,13 +136,12 @@
     app.innerHTML = `
       ${S.configured() ? '<button class="primary" id="syncAll"></button>' : ''}
       <h2>我的旅程 / 分组</h2>
-      <div class="card">${db.groups.map(g => {
-        const s = C.reduce(g.events);
-        return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔${S.configured() && !g.sheetId ? ' · 仅本机' : ''}</small></span>›</button>`;
-      }).join('') || '<p class="empty">还没有旅程,在下面创建一个</p>'}</div>
+      <div class="card">${db.groups.filter(g => !g.archived).map(tripRow).join('') || '<p class="empty">还没有旅程,在下面创建一个</p>'}</div>
       <form class="line" id="addG" style="margin-top:8px"><input name="n" placeholder="例如:京都五日" maxlength="30" required><button>创建</button></form>
       ${S.configured() ? `<h2>加入朋友的账本</h2>
         <form class="line" id="joinF"><input name="l" placeholder="粘贴邀请链接" required><button>加入</button></form>` : ''}
+      ${db.groups.some(g => g.archived) ? `<details><summary>已归档(${db.groups.filter(g => g.archived).length})</summary>
+        <div class="card">${db.groups.filter(g => g.archived).map(tripRow).join('')}</div></details>` : ''}
       <p class="hint"><a href="about.html">关于</a> · <a href="privacy.html">隐私政策</a></p>`;
     renderSyncAll();
     const all = $('#syncAll');
@@ -154,6 +175,7 @@
       } catch (e) { toast(e.message); return false; }
     }
     history.replaceState(null, '', location.pathname);
+    if (g.archived) { delete g.archived; save(); }
     dlg.close(); current = g.id; render();
     toast('已加入账本');
     return true;
@@ -170,9 +192,18 @@
     // 建表成功后立刻记住 ID,后续步骤失败时重试不会重复建表
     const job = { sheetId: g.sheetId, viewsStale: g.viewsStale, events: g.events.slice(),
       onCreated: () => { g.sheetId = job.sheetId; save(); },
-      onViews: stale => { g.viewsStale = stale; save(); } };
+      onViews: stale => { g.viewsStale = stale; save(); }, ownerId: g.ownerId };
     const sent = new Set(job.events.map(e => e.id));
-    const merged = await S.sync(job, force);
+    let merged;
+    try { merged = await S.sync(job, force); }
+    catch (e) {
+      if (e.lost) { g.lost = true; save(); }
+      if (!e.gone) throw e;
+      // 有还没上传的记录时先保留,让用户自己决定
+      if (g.dirty) { g.gone = true; save(); } else drop(g);
+      return 'gone';
+    }
+    g.ownerId = job.ownerId; delete g.lost; delete g.gone;
     // 同步期间新记的账要保留
     const have = new Set(merged.map(e => e.id));
     const added = g.events.filter(e => !have.has(e.id));
@@ -180,15 +211,19 @@
     return merged.some(e => !sent.has(e.id));
   }
 
+  function drop(g) { db.groups = db.groups.filter(x => x !== g); save(); }
+  const goneText = g => `“${C.reduce(g.events).name}”的 Google 表格已删除` +
+    (db.groups.includes(g) ? ',本机还有未上传的记录' : ',已从列表移除');
+
   // 首页:同步本机已建表的账本,并找回账户里本机没有的账本
   async function syncAll() {
     if (busy) return;
     busy = true; renderSyncAll();
     try {
       const ids = await S.list(); // 放在最前面:登录弹窗必须紧跟点击
-      let found = 0, failures = 0;
+      let found = 0, failures = 0, removed = 0;
       for (const g of db.groups.filter(x => x.sheetId)) {
-        try { await syncGroup(g, false); } catch { failures++; }
+        try { if (await syncGroup(g, false) === 'gone') removed++; } catch { failures++; }
       }
       for (const sheetId of ids) {
         if (db.groups.some(x => x.sheetId === sheetId)) continue;
@@ -200,7 +235,8 @@
           if (e.status !== 400 && e.status !== 404) failures++; // 400/404:不是账本,跳过
         }
       }
-      toast(failures ? `找回 ${found} 个账本,${failures} 个未能同步` : found ? `同步完成,找回 ${found} 个账本` : '同步完成,没有需要找回的账本');
+      toast('同步完成:' + ([found && `找回 ${found} 个`, removed && `${removed} 个表格已删除`,
+        failures && `${failures} 个未能同步`].filter(Boolean).join(',') || '没有需要找回的账本'));
     } catch (e) { toast(e.message); }
     busy = false; render();
   }
@@ -217,7 +253,13 @@
     busy = true; failed = false; updateStatus(g);
     let changed = false, ok = false;
     try {
-      changed = await syncGroup(g, !auto);
+      const result = await syncGroup(g, !auto);
+      if (result === 'gone') {
+        busy = false;
+        if (current === g.id && !db.groups.includes(g)) { current = null; dlg.close(); }
+        render(); return toast(goneText(g));
+      }
+      changed = result;
       ok = true;
       if (!auto) toast('同步完成');
     } catch (e) {
@@ -237,9 +279,26 @@
     const g = db.groups.find(x => x.id === current);
     if (!g) return;
     updateStatus(g);
-    if (g.sheetId && S.ready() && !document.hidden && navigator.onLine) doSync(g, true);
+    if (g.sheetId && !g.gone && !g.lost && S.ready() && !document.hidden && navigator.onLine) doSync(g, true);
   }
   const autoSoon = () => { clearTimeout(soon); soon = setTimeout(autoSync, 1500); };
+
+  async function deleteGroup(g, name, leave) {
+    if (!g.sheetId) {
+      if (confirm(`删除“${name}”?它只存在本机,删除后无法找回。`)) leave();
+      return;
+    }
+    if (busy) return toast('正在同步,请稍后再试');
+    try {
+      if (!await S.isOwner(g.sheetId)) return toast('只有建表人可以删除,你可以归档它');
+      if (!confirm(`删除“${name}”?Google 表格会移到回收站,所有成员都会受影响。`)) return;
+      await S.trash(g.sheetId);
+      leave(); toast('已删除,30 天内可在 Google Drive 回收站恢复');
+    } catch (e) {
+      if (e.status === 404 || e.status === 403) { g.lost = true; save(); render(); return toast('打不开这个表格,可从本机移除'); }
+      toast(e.message);
+    }
+  }
 
   function inviteDialog(g) {
     const link = () => location.origin + location.pathname + '#join=' + g.sheetId;
