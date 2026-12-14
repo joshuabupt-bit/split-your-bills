@@ -5,7 +5,7 @@
 ## 一、先放到网上(约 5 分钟)
 1. 在 GitHub 新建仓库,把本文件夹里的全部文件传到仓库根目录。
 2. 仓库 Settings → Pages → Deploy from a branch → `main` / `(root)`。
-3. 得到网址,例如 `https://你的用户名.github.io/fenzhang/`。发给朋友即可。
+3. 得到网址,例如 `https://你的用户名.github.io/split-your-bills/`。发给朋友即可。
 
 此时已经可以本机记账。要同步和共享,继续第二步。
 
