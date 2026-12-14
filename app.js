@@ -1,0 +1,249 @@
+(function () {
+  const C = window.Core, S = window.Sync;
+  const $ = s => document.querySelector(s);
+  const app = $('#app'), dlg = $('#dlg');
+  const KEY = 'fenzhang.v1';
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+
+  let db = { groups: [] };
+  try { db = JSON.parse(localStorage.getItem(KEY)) || db; } catch {}
+  const save = () => {
+    try { localStorage.setItem(KEY, JSON.stringify(db)); }
+    catch { toast('本机存储失败,请勿使用无痕模式'); }
+  };
+  let current = null, busy = false, timer;
+
+  function toast(msg) {
+    const t = $('#toast'); t.textContent = msg; t.hidden = false;
+    // 弹窗打开时提示也要显示在最上层
+    (dlg.open ? dlg : document.body).appendChild(t);
+    clearTimeout(timer); timer = setTimeout(() => (t.hidden = true), 3500);
+  }
+
+  function record(g, type, entity, data, deleted = false) {
+    const prev = g.events.filter(e => e.type === type && e.entity === entity).map(e => e.ts);
+    // 时间戳至少比上一版大,避免手机时钟不准导致修改不生效
+    g.events.push({ id: uid(), ts: Math.max(Date.now(), ...prev.map(t => t + 1)), type, entity, data, deleted });
+    g.dirty = true; save();
+  }
+
+  function render() {
+    const g = db.groups.find(x => x.id === current);
+    $('#back').hidden = !g;
+    $('#syncBtn').hidden = !g || !S.configured();
+    if (!g) return renderHome();
+    const s = C.reduce(g.events);
+    const name = i => esc(s.members.find(m => m.id === i)?.name || '?');
+    const bal = C.balances(s), plan = C.settle(bal);
+    $('#title').textContent = s.name;
+    $('#syncBtn').textContent = busy ? '同步中…' : g.dirty ? '同步 •' : '同步';
+    app.innerHTML = `
+      <h2>成员</h2>
+      <div class="card">${s.members.map(m => `<div class="row"><span class="grow">${esc(m.name)}
+          <small>已付 ${C.yuan(bal[m.id].paid)} · 应摊 ${C.yuan(bal[m.id].owed)}</small></span>
+          <span class="num ${bal[m.id].net < 0 ? 'neg' : 'pos'}">${bal[m.id].net < 0 ? '应付 ' : '应收 '}${C.yuan(Math.abs(bal[m.id].net))}</span>
+          <button class="link" data-delm="${m.id}" aria-label="删除成员">✕</button></div>`).join('')
+        || '<p class="empty">先添加成员。朋友没有 Google 账号也没关系,填名字即可。</p>'}</div>
+      <form class="line" id="addM" style="margin-top:8px"><input name="n" placeholder="成员名字" maxlength="20" required><button>添加</button></form>
+      <h2>账目</h2>
+      <div class="card">${s.expenses.map(e => `<button class="row" data-exp="${e.id}"><span class="grow">${esc(e.name)}
+          <small>${name(e.payer)} 付 · ${e.transfer ? '还款' : Object.keys(e.parts).length + ' 人分摊'}</small></span>
+          <span class="num">${C.yuan(e.cents)}</span></button>`).join('') || '<p class="empty">还没有账目</p>'}</div>
+      <button class="primary" id="addE">记一笔</button>
+      <h2>结算</h2>
+      <div class="card">${plan.map((t, i) => `<div class="row"><span class="grow">${name(t.from)} → ${name(t.to)}</span>
+          <span class="num">${C.yuan(t.cents)}</span><button class="link" data-pay="${i}">已还清</button></div>`).join('')
+        || '<p class="empty">目前没有需要结算的款项</p>'}</div>
+      ${S.configured() ? `<h2>共享</h2><div class="card">
+        <button class="row" id="invite">邀请朋友一起记账</button>
+        ${g.sheetId ? `<a class="row" target="_blank" rel="noopener" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.sheetId)}">打开 Google 表格</a>` : ''}</div>`
+        : '<p class="hint">当前为本机模式。按 README 配置 Google 后即可同步和邀请。</p>'}`;
+
+    $('#addM').onsubmit = ev => {
+      ev.preventDefault();
+      const n = ev.target.n.value.trim();
+      if (!n) return;
+      if (s.members.some(m => m.name === n)) return toast('已有同名成员');
+      record(g, 'member', uid(), { name: n, at: Date.now() }); render();
+    };
+    app.querySelectorAll('[data-delm]').forEach(b => b.onclick = () => {
+      const id = b.dataset.delm;
+      if (s.expenses.some(e => e.payer === id || id in e.parts)) return toast('该成员有账目记录,不能删除');
+      if (confirm('删除这位成员?')) { record(g, 'member', id, {}, true); render(); }
+    });
+    app.querySelectorAll('[data-exp]').forEach(b => b.onclick = () => editExpense(g, s, s.expenses.find(e => e.id === b.dataset.exp)));
+    app.querySelectorAll('[data-pay]').forEach(b => b.onclick = () => {
+      const t = plan[b.dataset.pay];
+      if (!confirm(`记录一笔还款 ${C.yuan(t.cents)}?`)) return;
+      record(g, 'expense', uid(), { name: '还款', cents: t.cents, payer: t.from, mode: 'amount',
+        parts: { [t.to]: t.cents }, transfer: true, at: Date.now() });
+      render();
+    });
+    $('#addE').onclick = () => s.members.length ? editExpense(g, s) : toast('请先添加成员');
+    const inv = $('#invite');
+    if (inv) inv.onclick = () => inviteDialog(g);
+  }
+
+  function renderHome() {
+    $('#title').textContent = '分账';
+    app.innerHTML = `
+      <h2>我的旅程 / 分组</h2>
+      <div class="card">${db.groups.map(g => {
+        const s = C.reduce(g.events);
+        return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔</small></span>›</button>`;
+      }).join('') || '<p class="empty">还没有旅程,在下面创建一个</p>'}</div>
+      <form class="line" id="addG" style="margin-top:8px"><input name="n" placeholder="例如:京都五日" maxlength="30" required><button>创建</button></form>
+      ${S.configured() ? `<h2>加入朋友的账本</h2>
+        <form class="line" id="joinF"><input name="l" placeholder="粘贴邀请链接" required><button>加入</button></form>` : ''}`;
+    app.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { current = b.dataset.g; render(); });
+    $('#addG').onsubmit = ev => {
+      ev.preventDefault();
+      const n = ev.target.n.value.trim();
+      if (!n) return;
+      const g = { id: uid(), sheetId: null, events: [] };
+      db.groups.unshift(g); record(g, 'group', 'group', { name: n });
+      current = g.id; render();
+    };
+    const jf = $('#joinF');
+    if (jf) jf.onsubmit = ev => {
+      ev.preventDefault();
+      const m = ev.target.l.value.match(/join=([\w-]+)/);
+      if (!m) return toast('链接不完整');
+      joinSheet(m[1]);
+    };
+  }
+
+  async function joinSheet(sheetId) {
+    let g = db.groups.find(x => x.sheetId === sheetId);
+    if (!g) {
+      try {
+        const events = await S.join(sheetId);
+        if (!C.reduce(events).name) throw new Error('这不是分账账本');
+        g = { id: uid(), sheetId, events };
+        db.groups.unshift(g); save();
+      } catch (e) { return toast(e.message); }
+    }
+    history.replaceState(null, '', location.pathname);
+    dlg.close(); current = g.id; render();
+  }
+
+  async function doSync(g) {
+    if (busy) return;
+    busy = true; render();
+    try {
+      // 建表成功后立刻记住 ID,后续步骤失败时重试不会重复建表
+      const job = { sheetId: g.sheetId, events: g.events.slice(), onCreated: () => { g.sheetId = job.sheetId; save(); } };
+      const sent = new Set(job.events.map(e => e.id));
+      const merged = await S.sync(job);
+      // 同步期间新记的账要保留
+      const added = g.events.filter(e => !sent.has(e.id));
+      g.events = [...merged, ...added]; g.dirty = added.length > 0; save();
+      toast('同步完成');
+    } catch (e) { toast(e.message); }
+    busy = false; render();
+  }
+
+  function inviteDialog(g) {
+    const link = () => location.origin + location.pathname + '#join=' + g.sheetId;
+    dlg.innerHTML = !g.sheetId
+      ? `<p>请先点右上角“同步”生成 Google 表格,再邀请朋友。</p><button id="close" class="primary">好</button>`
+      : `<form id="invF"><label>朋友的 Google 邮箱<input type="email" name="e" required></label>
+         <button class="primary">授权并生成链接</button></form>
+         <p class="hint" id="linkBox"></p><button class="link" id="close">关闭</button>`;
+    dlg.showModal();
+    $('#close').onclick = () => dlg.close();
+    const f = $('#invF');
+    if (f) f.onsubmit = async ev => {
+      ev.preventDefault();
+      try {
+        await S.invite(g.sheetId, f.e.value.trim());
+        $('#linkBox').innerHTML = `已授权。把这个链接发给朋友:<br><input readonly id="lk" style="width:100%" value="${esc(link())}">`;
+        $('#lk').onclick = e => e.target.select();
+        navigator.clipboard?.writeText(link()).then(() => toast('链接已复制'), () => {});
+      } catch (e) { toast(e.message); }
+    };
+  }
+
+  function editExpense(g, s, old) {
+    if (old?.transfer) {
+      if (confirm('删除这笔还款记录?')) { record(g, 'expense', old.id, {}, true); render(); }
+      return;
+    }
+    const id = old?.id || uid();
+    const mode0 = old?.mode || 'equal';
+    const val = m => old && m in old.parts ? (mode0 === 'amount' ? C.yuan(old.parts[m]) : mode0 === 'ratio' ? old.parts[m] : '') : (mode0 === 'ratio' ? 1 : '');
+    dlg.innerHTML = `<form id="ef" novalidate>
+      <label>名称<input type="text" name="n" maxlength="40" value="${esc(old?.name || '')}" placeholder="例如:晚餐"></label>
+      <label>金额<input type="text" name="a" inputmode="decimal" value="${old ? C.yuan(old.cents) : ''}" placeholder="0.00"></label>
+      <label>付款人<select name="p">${s.members.map(m => `<option value="${m.id}" ${old?.payer === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+      <label>分摊方式<select name="mode">${[['equal', '均分'], ['amount', '按金额'], ['ratio', '按比例']].map(([v, t]) => `<option value="${v}" ${v === mode0 ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <div class="card" style="margin-top:12px">${s.members.map(m => `<div class="part" data-m="${m.id}">
+        <label class="who"><input type="checkbox" ${!old || m.id in old.parts ? 'checked' : ''}>${esc(m.name)}</label>
+        <input type="text" inputmode="decimal" value="${val(m.id)}" aria-label="${esc(m.name)}的份额"><output class="num"></output></div>`).join('')}</div>
+      <p class="hint" id="err"></p>
+      <button class="primary">保存</button></form>
+      <button class="link" id="close">取消</button>${old ? '<button class="link danger" id="del">删除这笔账</button>' : ''}`;
+    const f = $('#ef'), rows = [...dlg.querySelectorAll('.part')];
+
+    function draft() {
+      const cents = C.toCents(f.a.value), mode = f.mode.value, parts = {};
+      for (const r of rows) {
+        if (!r.querySelector('[type=checkbox]').checked) continue;
+        const raw = r.querySelector('[type=text]').value.trim();
+        parts[r.dataset.m] = mode === 'equal' ? 1 : mode === 'amount' ? C.toCents(raw || '0') : Number(raw || 0);
+        if (parts[r.dataset.m] === null) throw new Error('金额格式不对,最多两位小数');
+      }
+      if (!cents) throw new Error('请输入大于 0 的金额,最多两位小数');
+      return { name: f.n.value.trim(), cents, payer: f.p.value, mode, parts, at: old?.at || Date.now() };
+    }
+    function preview() {
+      let sh = {}, msg = '';
+      try { sh = C.shares({ ...draft(), id }); } catch (e) { msg = e.message; }
+      for (const r of rows) {
+        const on = r.querySelector('[type=checkbox]').checked;
+        r.querySelector('[type=text]').hidden = f.mode.value === 'equal' || !on;
+        r.querySelector('output').textContent = r.dataset.m in sh ? C.yuan(sh[r.dataset.m]) : '';
+      }
+      $('#err').textContent = f.a.value ? msg : '';
+    }
+    f.oninput = f.onchange = e => {
+      if (e.target === f.mode) rows.forEach(r => (r.querySelector('[type=text]').value = f.mode.value === 'ratio' ? '1' : ''));
+      preview();
+    };
+    f.onsubmit = ev => {
+      ev.preventDefault();
+      try {
+        const d = draft();
+        if (!d.name) throw new Error('请输入账目名称');
+        C.shares({ ...d, id });
+        record(g, 'expense', id, d); dlg.close(); render();
+      } catch (e) { $('#err').textContent = e.message; }
+    };
+    $('#close').onclick = () => dlg.close();
+    if (old) $('#del').onclick = () => {
+      if (confirm('删除这笔账?')) { record(g, 'expense', old.id, {}, true); dlg.close(); render(); }
+    };
+    preview(); dlg.showModal();
+  }
+
+  $('#back').onclick = () => { current = null; render(); };
+  $('#syncBtn').onclick = () => doSync(db.groups.find(x => x.id === current));
+
+  function handleLink() {
+    const m = location.hash.match(/join=([\w-]+)/);
+    if (!m) return;
+    if (!S.configured()) return toast('尚未配置 Google,无法加入');
+    // 登录弹窗要由点击触发,所以这里先放一个按钮
+    dlg.innerHTML = `<p>朋友邀请你加入账本。请用被邀请的 Google 账号登录。</p>${/MicroMessenger/i.test(navigator.userAgent) ? '<p class="neg">微信内无法登录 Google,请点右上角“在浏览器打开”。</p>' : ''}<button class="primary" id="go">登录并加入</button><button class="link" id="close">暂不</button>`;
+    dlg.showModal();
+    $('#go').onclick = () => joinSheet(m[1]);
+    $('#close').onclick = () => dlg.close();
+  }
+
+  S.preload();
+  render();
+  handleLink();
+  window.addEventListener('hashchange', handleLink);
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
