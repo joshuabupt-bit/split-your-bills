@@ -99,7 +99,8 @@
       }).join('') || '<p class="empty">还没有旅程,在下面创建一个</p>'}</div>
       <form class="line" id="addG" style="margin-top:8px"><input name="n" placeholder="例如:京都五日" maxlength="30" required><button>创建</button></form>
       ${S.configured() ? `<h2>加入朋友的账本</h2>
-        <form class="line" id="joinF"><input name="l" placeholder="粘贴邀请链接" required><button>加入</button></form>` : ''}`;
+        <form class="line" id="joinF"><input name="l" placeholder="粘贴邀请链接" required><button>加入</button></form>` : ''}
+      <p class="hint"><a href="about.html">关于</a> · <a href="privacy.html">隐私政策</a></p>`;
     app.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { current = b.dataset.g; render(); });
     $('#addG').onsubmit = ev => {
       ev.preventDefault();
