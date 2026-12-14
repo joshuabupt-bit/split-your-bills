@@ -127,10 +127,12 @@
         if (!C.reduce(events).name) throw new Error('这不是分账账本');
         g = { id: uid(), sheetId, events };
         db.groups.unshift(g); save();
-      } catch (e) { return toast(e.message); }
+      } catch (e) { toast(e.message); return false; }
     }
     history.replaceState(null, '', location.pathname);
     dlg.close(); current = g.id; render();
+    toast('已加入账本');
+    return true;
   }
 
   async function doSync(g) {
@@ -263,7 +265,12 @@
     // 登录弹窗要由点击触发,所以这里先放一个按钮
     dlg.innerHTML = `<p>朋友邀请你加入账本。请用被邀请的 Google 账号登录。</p>${/MicroMessenger/i.test(navigator.userAgent) ? '<p class="neg">微信内无法登录 Google,请点右上角“在浏览器打开”。</p>' : ''}<button class="primary" id="go">登录并加入</button><button class="link" id="close">暂不</button>`;
     dlg.showModal();
-    $('#go').onclick = () => joinSheet(m[1]);
+    // 先关掉弹窗再登录:模态弹窗会盖住 Google 的文件选择框。失败时重新打开以便重试。
+    $('#go').onclick = async () => {
+      dlg.close();
+      toast('正在加入…');
+      if (!await joinSheet(m[1])) { dlg.showModal(); dlg.appendChild($('#toast')); }
+    };
     $('#close').onclick = () => dlg.close();
   }
 
