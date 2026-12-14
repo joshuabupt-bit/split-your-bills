@@ -31,7 +31,10 @@
 
   function addSignOut() {
     if (!S.configured() || !S.signedIn()) return;
-    app.insertAdjacentHTML('beforeend', '<button class="link" id="signOut">退出 Google 账户 / 切换账户</button>');
+    // 首页放在登录按钮旁边,账本页放在底部
+    const row = $('.account');
+    if (row) row.insertAdjacentHTML('beforeend', '<button id="signOut">退出 / 切换</button>');
+    else app.insertAdjacentHTML('beforeend', '<button class="link" id="signOut">退出 Google 账户 / 切换账户</button>');
     $('#signOut').onclick = () => {
       if (!confirm('退出当前 Google 账户?本机账目会保留,下次同步时可以选择另一个账户。')) return;
       S.signOut(); failed = false; render(); toast('已退出,下次登录时选择账户');
@@ -140,7 +143,7 @@
     const section = (title, list) => list.length
       ? `<h2>${title}</h2><div class="card">${list.map(tripRow).join('')}</div>` : '';
     app.innerHTML = `
-      ${S.configured() ? '<button class="primary" id="syncAll"></button>' : ''}
+      ${S.configured() ? '<div class="line account"><button class="primary" id="syncAll"></button></div>' : ''}
       <h2>新建旅程 / 分组</h2>
       <form class="line" id="addG"><input name="n" placeholder="例如:京都五日" maxlength="30" required><button>创建</button></form>
       ${S.configured() ? `<h2>加入朋友的账本</h2>
