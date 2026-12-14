@@ -38,9 +38,11 @@
     const bal = C.balances(s), plan = C.settle(bal);
     $('#title').textContent = s.name;
     $('#syncBtn').textContent = busy ? '同步中…' : g.dirty ? '同步 •' : '同步';
+    const me = s.members.some(m => m.id === g.me) ? g.me : '';
     app.innerHTML = `
+      ${s.members.length ? `<label class="me">我是<select id="me"><option value="">请选择</option>${s.members.map(m => `<option value="${m.id}" ${m.id === me ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>` : ''}
       <h2>成员</h2>
-      <div class="card">${s.members.map(m => `<div class="row"><span class="grow">${esc(m.name)}
+      <div class="card">${s.members.map(m => `<div class="row"><span class="grow">${esc(m.name)}${m.id === me ? '(我)' : ''}
           <small>已付 ${C.yuan(bal[m.id].paid)} · 应摊 ${C.yuan(bal[m.id].owed)}</small></span>
           <span class="num ${bal[m.id].net < 0 ? 'neg' : 'pos'}">${bal[m.id].net < 0 ? '应付 ' : '应收 '}${C.yuan(Math.abs(bal[m.id].net))}</span>
           <button class="link" data-delm="${m.id}" aria-label="删除成员">✕</button></div>`).join('')
@@ -60,6 +62,8 @@
         ${g.sheetId ? `<a class="row" target="_blank" rel="noopener" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.sheetId)}">打开 Google 表格</a>` : ''}</div>`
         : '<p class="hint">当前为本机模式。按 README 配置 Google 后即可同步和邀请。</p>'}`;
 
+    const meSel = $('#me');
+    if (meSel) meSel.onchange = () => { g.me = meSel.value; save(); render(); };
     $('#addM').onsubmit = ev => {
       ev.preventDefault();
       const n = ev.target.n.value.trim();
@@ -176,7 +180,7 @@
     dlg.innerHTML = `<form id="ef" novalidate>
       <label>名称<input type="text" name="n" maxlength="40" value="${esc(old?.name || '')}" placeholder="例如:晚餐"></label>
       <label>金额<input type="text" name="a" inputmode="decimal" value="${old ? C.yuan(old.cents) : ''}" placeholder="0.00"></label>
-      <label>付款人<select name="p">${s.members.map(m => `<option value="${m.id}" ${old?.payer === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+      <label>付款人<select name="p">${s.members.map(m => `<option value="${m.id}" ${(old ? old.payer : g.me) === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
       <label>分摊方式<select name="mode">${[['equal', '均分'], ['amount', '按金额'], ['ratio', '按比例']].map(([v, t]) => `<option value="${v}" ${v === mode0 ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <div class="card" style="margin-top:12px">${s.members.map(m => `<div class="part" data-m="${m.id}">
         <label class="who"><input type="checkbox" ${!old || m.id in old.parts ? 'checked' : ''}>${esc(m.name)}</label>
@@ -197,7 +201,24 @@
       if (!cents) throw new Error('请输入大于 0 的金额,最多两位小数');
       return { name: f.n.value.trim(), cents, payer: f.p.value, mode, parts, at: old?.at || Date.now() };
     }
-    function preview() {
+    // 只剩一个空格时填入剩余金额;自动填的格子会随其他输入重算。
+    // editing 是用户正在输入的格子,不去覆盖它。
+    function fillRest(editing) {
+      if (f.mode.value !== 'amount') return;
+      const on = rows.filter(r => r.querySelector('[type=checkbox]').checked).map(r => r.querySelector('[type=text]'));
+      const blank = on.filter(i => i.dataset.auto || !i.value.trim());
+      const total = C.toCents(f.a.value);
+      if (blank.length !== 1 || blank[0] === editing || !total) {
+        on.forEach(i => { if (i.dataset.auto) { i.value = ''; delete i.dataset.auto; } });
+        return;
+      }
+      const others = on.filter(i => i !== blank[0]).map(i => C.toCents(i.value.trim()));
+      const rest = others.includes(null) ? -1 : total - others.reduce((a, c) => a + c, 0);
+      blank[0].value = rest >= 0 ? C.yuan(rest) : '';
+      blank[0].dataset.auto = '1';
+    }
+    function preview(editing) {
+      fillRest(editing);
       let sh = {}, msg = '';
       try { sh = C.shares({ ...draft(), id }); } catch (e) { msg = e.message; }
       for (const r of rows) {
@@ -208,8 +229,12 @@
       $('#err').textContent = f.a.value ? msg : '';
     }
     f.oninput = f.onchange = e => {
-      if (e.target === f.mode) rows.forEach(r => (r.querySelector('[type=text]').value = f.mode.value === 'ratio' ? '1' : ''));
-      preview();
+      if (e.target === f.mode) rows.forEach(r => {
+        const i = r.querySelector('[type=text]');
+        i.value = f.mode.value === 'ratio' ? '1' : ''; delete i.dataset.auto;
+      });
+      delete e.target.dataset.auto; // 用户改过的格子不再算自动填写
+      preview(e.target);
     };
     f.onsubmit = ev => {
       ev.preventDefault();

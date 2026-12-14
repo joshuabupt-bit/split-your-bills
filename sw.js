@@ -1,5 +1,5 @@
 // 离线可用:优先取网络最新版,断网时用缓存。不缓存 Google 接口。
-const CACHE = 'fenzhang-5';
+const CACHE = 'fenzhang-6';
 const FILES = ['./', 'index.html', 'style.css', 'config.js', 'core.js', 'sync.js', 'app.js', 'manifest.json', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))));
 self.addEventListener('fetch', e => {

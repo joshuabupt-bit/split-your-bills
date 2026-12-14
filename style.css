@@ -17,6 +17,7 @@ button.danger{color:var(--bad)}
 .row:first-child{border-top:0}
 button.row{border-width:1px 0 0;border-radius:0}
 a.row{color:var(--brand);text-decoration:none}
+.me{display:flex;align-items:center;gap:8px;margin-top:8px}.me select{flex:1}
 .row .grow{flex:1;min-width:0;overflow-wrap:anywhere}
 .row small{display:block;color:var(--mute)}
 .num{font-variant-numeric:tabular-nums;white-space:nowrap}
