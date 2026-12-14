@@ -12,7 +12,7 @@
     try { localStorage.setItem(KEY, JSON.stringify(db)); }
     catch { toast('本机存储失败,请勿使用无痕模式'); }
   };
-  let current = null, busy = false, timer;
+  let current = null, busy = false, failed = false, timer, soon;
 
   function toast(msg) {
     const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -26,6 +26,7 @@
     // 时间戳至少比上一版大,避免手机时钟不准导致修改不生效
     g.events.push({ id: uid(), ts: Math.max(Date.now(), ...prev.map(t => t + 1)), type, entity, data, deleted });
     g.dirty = true; save();
+    autoSoon();
   }
 
   function render() {
@@ -37,9 +38,12 @@
     const name = i => esc(s.members.find(m => m.id === i)?.name || '?');
     const bal = C.balances(s), plan = C.settle(bal);
     $('#title').textContent = s.name;
-    $('#syncBtn').textContent = busy ? '同步中…' : g.dirty ? '同步 •' : '同步';
     const me = s.members.some(m => m.id === g.me) ? g.me : '';
+    // 重新渲染时保留正在输入的成员名字
+    const typing = $('#addM input');
+    const keepName = typing && { v: typing.value, f: document.activeElement === typing };
     app.innerHTML = `
+      <div class="card" id="relogin" hidden><button class="row">登录 Google,开启自动同步</button></div>
       ${s.members.length ? `<label class="me">我是<select id="me"><option value="">请选择</option>${s.members.map(m => `<option value="${m.id}" ${m.id === me ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>` : ''}
       <h2>成员</h2>
       <div class="card">${s.members.map(m => `<div class="row"><span class="grow">${esc(m.name)}${m.id === me ? '(我)' : ''}
@@ -62,6 +66,12 @@
         ${g.sheetId ? `<a class="row" target="_blank" rel="noopener" href="https://docs.google.com/spreadsheets/d/${encodeURIComponent(g.sheetId)}">打开 Google 表格</a>` : ''}</div>`
         : '<p class="hint">当前为本机模式。按 README 配置 Google 后即可同步和邀请。</p>'}`;
 
+    if (keepName) {
+      const i = $('#addM input'); i.value = keepName.v;
+      if (keepName.f) i.focus();
+    }
+    $('#relogin button').onclick = () => doSync(g);
+    updateStatus(g);
     const meSel = $('#me');
     if (meSel) meSel.onchange = () => { g.me = meSel.value; save(); render(); };
     $('#addM').onsubmit = ev => {
@@ -101,7 +111,7 @@
       ${S.configured() ? `<h2>加入朋友的账本</h2>
         <form class="line" id="joinF"><input name="l" placeholder="粘贴邀请链接" required><button>加入</button></form>` : ''}
       <p class="hint"><a href="about.html">关于</a> · <a href="privacy.html">隐私政策</a></p>`;
-    app.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { current = b.dataset.g; render(); });
+    app.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { current = b.dataset.g; failed = false; render(); autoSync(); });
     $('#addG').onsubmit = ev => {
       ev.preventDefault();
       const n = ev.target.n.value.trim();
@@ -135,21 +145,51 @@
     return true;
   }
 
-  async function doSync(g) {
-    if (busy) return;
-    busy = true; render();
-    try {
-      // 建表成功后立刻记住 ID,后续步骤失败时重试不会重复建表
-      const job = { sheetId: g.sheetId, events: g.events.slice(), onCreated: () => { g.sheetId = job.sheetId; save(); } };
-      const sent = new Set(job.events.map(e => e.id));
-      const merged = await S.sync(job);
-      // 同步期间新记的账要保留
-      const added = g.events.filter(e => !sent.has(e.id));
-      g.events = [...merged, ...added]; g.dirty = added.length > 0; save();
-      toast('同步完成');
-    } catch (e) { toast(e.message); }
-    busy = false; render();
+  function updateStatus(g) {
+    $('#syncBtn').textContent = busy ? '同步中…' : failed ? '同步失败' : g.dirty ? '同步 •' : '同步';
+    const r = $('#relogin');
+    if (r) r.hidden = !(S.configured() && g.sheetId && !S.ready());
   }
+
+  // auto=true 时静默运行:不弹登录窗、不打扰用户
+  async function doSync(g, auto = false) {
+    if (busy) return;
+    busy = true; failed = false; updateStatus(g);
+    let changed = false, ok = false;
+    // 建表成功后立刻记住 ID,后续步骤失败时重试不会重复建表
+    const job = { sheetId: g.sheetId, viewsStale: g.viewsStale, events: g.events.slice(),
+      onCreated: () => { g.sheetId = job.sheetId; save(); },
+      onViews: stale => { g.viewsStale = stale; save(); } };
+    try {
+      const sent = new Set(job.events.map(e => e.id));
+      const merged = await S.sync(job, !auto);
+      changed = merged.some(e => !sent.has(e.id));
+      // 同步期间新记的账要保留
+      const have = new Set(merged.map(e => e.id));
+      const added = g.events.filter(e => !have.has(e.id));
+      g.events = [...merged, ...added]; g.dirty = added.length > 0; save();
+      ok = true;
+      if (!auto) toast('同步完成');
+    } catch (e) {
+      failed = true;
+      if (!auto) toast(e.message);
+    }
+    busy = false;
+    const open = db.groups.find(x => x.id === current);
+    if (!open) { if (changed) render(); return; }
+    // 没有新数据时不重画页面,避免打断操作
+    if (open === g && (changed || !auto)) render(); else updateStatus(open);
+    if (ok && g.dirty) autoSoon();
+  }
+
+  // 只同步已经建过表格的账本;首次建表仍由用户点“同步”
+  function autoSync() {
+    const g = db.groups.find(x => x.id === current);
+    if (!g) return;
+    updateStatus(g);
+    if (g.sheetId && S.ready() && !document.hidden && navigator.onLine) doSync(g, true);
+  }
+  const autoSoon = () => { clearTimeout(soon); soon = setTimeout(autoSync, 1500); };
 
   function inviteDialog(g) {
     const link = () => location.origin + location.pathname + '#join=' + g.sheetId;
@@ -273,6 +313,11 @@
     };
     $('#close').onclick = () => dlg.close();
   }
+
+  // 打开账本、记账之后、回到前台、恢复网络时自动同步;停留在账本页时每 30 秒拉取一次
+  document.addEventListener('visibilitychange', autoSync);
+  window.addEventListener('online', autoSync);
+  setInterval(autoSync, 30000);
 
   S.preload();
   render();

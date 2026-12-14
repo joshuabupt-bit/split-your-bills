@@ -5,6 +5,12 @@
   const HEAD = ['事件ID', '时间戳', '类型', '对象ID', '已删除', '数据(JSON)'];
   const cfg = () => window.CONFIG || {};
   let token = null, expires = 0;
+  // 令牌只保存在本次会话,刷新页面后仍可自动同步
+  const TK = 'fenzhang.token';
+  try { [token, expires] = JSON.parse(sessionStorage.getItem(TK)) || [null, 0]; } catch {}
+  const keep = () => { try { sessionStorage.setItem(TK, JSON.stringify([token, expires])); } catch {} };
+  // 为 true 时调用接口不会弹出登录窗口
+  const ready = () => !!token && Date.now() < expires;
 
   const loaded = {};
   const script = src => (loaded[src] ||= new Promise((ok, no) => {
@@ -28,7 +34,7 @@
           if (r.error) return no(new Error('登录失败:' + r.error));
           if (!google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE))
             return no(new Error('登录时请勾选文件访问权限'));
-          token = r.access_token; expires = Date.now() + (r.expires_in - 60) * 1000; ok(token);
+          token = r.access_token; expires = Date.now() + (r.expires_in - 60) * 1000; keep(); ok(token);
         },
         error_callback: () => no(new Error('登录窗口被关闭或拦截,请用 Safari / Chrome 打开后重试'))
       }).requestAccessToken();
@@ -41,7 +47,7 @@
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
     });
     if (!r.ok) {
-      if (r.status === 401) token = null;
+      if (r.status === 401) { token = null; keep(); }
       const e = new Error(r.status === 401 ? '登录已过期,请再点一次同步' : `Google 接口错误 ${r.status}`);
       e.status = r.status; throw e;
     }
@@ -100,7 +106,7 @@
   }
 
   // 拉取 → 只追加本机独有的记录 → 重新生成报表
-  async function sync(group) {
+  async function sync(group, force) {
     await auth();
     group.sheetId ||= await create(window.Core.reduce(group.events).name);
     group.onCreated?.();
@@ -110,7 +116,13 @@
     if (mine.length) await append(group.sheetId, mine);
     const all = new Map([...remote, ...group.events].map(e => [e.id, e]));
     const events = [...all.values()];
-    await writeViews(group.sheetId, window.Core.reduce(events));
+    // 自动同步很频繁:只有数据有变化(或上次没写成功、手动同步)时才重写报表
+    const local = new Set(group.events.map(e => e.id));
+    if (force || group.viewsStale || mine.length || remote.some(e => !local.has(e.id))) {
+      group.viewsStale = true; group.onViews?.(true);
+      await writeViews(group.sheetId, window.Core.reduce(events));
+      group.viewsStale = false; group.onViews?.(false);
+    }
     return events;
   }
 
@@ -149,5 +161,5 @@
     }
   }
 
-  window.Sync = { preload, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
+  window.Sync = { preload, ready, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
 })();
