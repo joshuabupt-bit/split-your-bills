@@ -86,7 +86,7 @@
   }
 
   function renderHome() {
-    $('#title').textContent = '分账';
+    $('#title').textContent = 'split-your-bills';
     app.innerHTML = `
       <h2>我的旅程 / 分组</h2>
       <div class="card">${db.groups.map(g => {

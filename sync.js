@@ -50,7 +50,7 @@
 
   async function create(title) {
     const res = await call(SHEETS, 'POST', {
-      properties: { title: '分账 - ' + title },
+      properties: { title: 'split-your-bills - ' + title },
       sheets: ['账目', '结算', '_data'].map(t => ({ properties: { title: t } }))
     });
     await call(`${SHEETS}/${res.spreadsheetId}/values/_data!A1?valueInputOption=RAW`, 'PUT', { values: [HEAD] });

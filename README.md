@@ -1,4 +1,4 @@
-# 分账
+# split-your-bills
 
 没有自建服务器的分账网页 app(PWA)。数据存在手机本地,并同步到一张 Google 表格。
 
