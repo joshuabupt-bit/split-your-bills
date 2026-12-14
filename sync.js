@@ -169,6 +169,21 @@
     });
   }
 
+  // drive.file 权限下,只能列出本应用创建过、或用户用选择框打开过的文件
+  async function list() {
+    await auth();
+    const q = encodeURIComponent("mimeType='application/vnd.google-apps.spreadsheet' and trashed=false");
+    const ids = [];
+    let page = '';
+    do {
+      const r = await call(`https://www.googleapis.com/drive/v3/files?q=${q}&pageSize=100&fields=nextPageToken,files(id)` +
+        (page ? '&pageToken=' + encodeURIComponent(page) : ''));
+      ids.push(...(r.files || []).map(f => f.id));
+      page = r.nextPageToken;
+    } while (page);
+    return ids;
+  }
+
   async function join(sheetId) {
     await auth();
     try { return await read(sheetId); }
@@ -182,5 +197,5 @@
     }
   }
 
-  window.Sync = { preload, ready, signedIn, signOut, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
+  window.Sync = { preload, ready, signedIn, signOut, list, load: read, sync, invite, join, configured: () => !!cfg().CLIENT_ID };
 })();

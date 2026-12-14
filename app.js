@@ -112,15 +112,19 @@
   function renderHome() {
     $('#title').textContent = 'split-your-bills';
     app.innerHTML = `
+      ${S.configured() ? '<button class="primary" id="syncAll"></button>' : ''}
       <h2>我的旅程 / 分组</h2>
       <div class="card">${db.groups.map(g => {
         const s = C.reduce(g.events);
-        return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔</small></span>›</button>`;
+        return `<button class="row" data-g="${g.id}"><span class="grow">${esc(s.name)}<small>${s.members.length} 人 · ${s.expenses.length} 笔${S.configured() && !g.sheetId ? ' · 仅本机' : ''}</small></span>›</button>`;
       }).join('') || '<p class="empty">还没有旅程,在下面创建一个</p>'}</div>
       <form class="line" id="addG" style="margin-top:8px"><input name="n" placeholder="例如:京都五日" maxlength="30" required><button>创建</button></form>
       ${S.configured() ? `<h2>加入朋友的账本</h2>
         <form class="line" id="joinF"><input name="l" placeholder="粘贴邀请链接" required><button>加入</button></form>` : ''}
       <p class="hint"><a href="about.html">关于</a> · <a href="privacy.html">隐私政策</a></p>`;
+    renderSyncAll();
+    const all = $('#syncAll');
+    if (all) all.onclick = syncAll;
     app.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { current = b.dataset.g; failed = false; render(); autoSync(); });
     $('#addG').onsubmit = ev => {
       ev.preventDefault();
@@ -161,23 +165,59 @@
     if (r) r.hidden = !(S.configured() && g.sheetId && !S.ready());
   }
 
+  // 同步一个账本,返回是否拉到了新记录
+  async function syncGroup(g, force) {
+    // 建表成功后立刻记住 ID,后续步骤失败时重试不会重复建表
+    const job = { sheetId: g.sheetId, viewsStale: g.viewsStale, events: g.events.slice(),
+      onCreated: () => { g.sheetId = job.sheetId; save(); },
+      onViews: stale => { g.viewsStale = stale; save(); } };
+    const sent = new Set(job.events.map(e => e.id));
+    const merged = await S.sync(job, force);
+    // 同步期间新记的账要保留
+    const have = new Set(merged.map(e => e.id));
+    const added = g.events.filter(e => !have.has(e.id));
+    g.events = [...merged, ...added]; g.dirty = added.length > 0; save();
+    return merged.some(e => !sent.has(e.id));
+  }
+
+  // 首页:同步本机已建表的账本,并找回账户里本机没有的账本
+  async function syncAll() {
+    if (busy) return;
+    busy = true; renderSyncAll();
+    try {
+      const ids = await S.list(); // 放在最前面:登录弹窗必须紧跟点击
+      let found = 0, failures = 0;
+      for (const g of db.groups.filter(x => x.sheetId)) {
+        try { await syncGroup(g, false); } catch { failures++; }
+      }
+      for (const sheetId of ids) {
+        if (db.groups.some(x => x.sheetId === sheetId)) continue;
+        try {
+          const events = await S.load(sheetId);
+          if (!C.reduce(events).name) continue;
+          db.groups.push({ id: uid(), sheetId, events }); found++; save();
+        } catch (e) {
+          if (e.status !== 400 && e.status !== 404) failures++; // 400/404:不是账本,跳过
+        }
+      }
+      toast(failures ? `找回 ${found} 个账本,${failures} 个未能同步` : found ? `同步完成,找回 ${found} 个账本` : '同步完成,没有需要找回的账本');
+    } catch (e) { toast(e.message); }
+    busy = false; render();
+  }
+  function renderSyncAll() {
+    const b = $('#syncAll');
+    if (!b) return;
+    b.disabled = busy;
+    b.textContent = busy ? '同步中…' : S.ready() ? '同步我的账本' : '登录 Google 并同步我的账本';
+  }
+
   // auto=true 时静默运行:不弹登录窗、不打扰用户
   async function doSync(g, auto = false) {
     if (busy) return;
     busy = true; failed = false; updateStatus(g);
     let changed = false, ok = false;
-    // 建表成功后立刻记住 ID,后续步骤失败时重试不会重复建表
-    const job = { sheetId: g.sheetId, viewsStale: g.viewsStale, events: g.events.slice(),
-      onCreated: () => { g.sheetId = job.sheetId; save(); },
-      onViews: stale => { g.viewsStale = stale; save(); } };
     try {
-      const sent = new Set(job.events.map(e => e.id));
-      const merged = await S.sync(job, !auto);
-      changed = merged.some(e => !sent.has(e.id));
-      // 同步期间新记的账要保留
-      const have = new Set(merged.map(e => e.id));
-      const added = g.events.filter(e => !have.has(e.id));
-      g.events = [...merged, ...added]; g.dirty = added.length > 0; save();
+      changed = await syncGroup(g, !auto);
       ok = true;
       if (!auto) toast('同步完成');
     } catch (e) {
