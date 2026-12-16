@@ -12,7 +12,7 @@
     try { localStorage.setItem(KEY, JSON.stringify(db)); }
     catch { toast('本机存储失败,请勿使用无痕模式'); }
   };
-  let current = null, busy = false, failed = false, timer, soon;
+  let pieMode = 'owed', current = null, busy = false, failed = false, timer, soon;
 
   function toast(msg) {
     const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -41,6 +41,32 @@
     };
   }
 
+  const PALETTE = ['#0f766e', '#d97706', '#2563eb', '#c026d3', '#65a30d', '#dc2626', '#0891b2', '#7c3aed'];
+
+  // 环形图:每人应摊(消费)或已付;还款记录不计入
+  function pieHtml(s, bal) {
+    const key = pieMode;
+    const rows = s.members.map((m, i) => ({ name: m.name, v: bal[m.id][key], color: PALETTE[i % PALETTE.length] }));
+    const total = rows.reduce((a, r) => a + r.v, 0);
+    if (!total) return '';
+    const R = 40, L = 2 * Math.PI * R;
+    let off = 0;
+    const arcs = rows.filter(r => r.v > 0).map(r => {
+      const len = L * r.v / total, d = `<circle cx="50" cy="50" r="${R}" fill="none" stroke="${r.color}" stroke-width="16"
+        stroke-dasharray="${len} ${L - len}" stroke-dashoffset="${-off}" transform="rotate(-90 50 50)"><title>${esc(r.name)} ${C.yuan(r.v)}</title></circle>`;
+      off += len; return d;
+    }).join('');
+    return `<h2>消费统计</h2>
+      <div class="card pie">
+        <div class="seg" role="group"><button data-pie="owed" class="${key === 'owed' ? 'on' : ''}">每人消费</button><button data-pie="paid" class="${key === 'paid' ? 'on' : ''}">每人已付</button></div>
+        <svg viewBox="0 0 100 100" role="img" aria-label="总消费 ${C.yuan(total)}">${arcs}
+          <text x="50" y="46" text-anchor="middle" class="pt">总消费</text>
+          <text x="50" y="58" text-anchor="middle" class="pv">${C.yuan(total)}</text></svg>
+        <div class="legend">${rows.map(r => `<div class="lg"><i style="background:${r.color}"></i><span class="grow">${esc(r.name)}</span>
+          <span class="num">${C.yuan(r.v)}</span><span class="num pct">${Math.round(r.v * 100 / total)}%</span></div>`).join('')}</div>
+      </div>`;
+  }
+
   function render() {
     const g = db.groups.find(x => x.id === current);
     $('#back').hidden = !g;
@@ -64,6 +90,7 @@
           <button class="link" data-delm="${m.id}" aria-label="删除成员">✕</button></div>`).join('')
         || '<p class="empty">先添加成员。朋友没有 Google 账号也没关系,填名字即可。</p>'}</div>
       <form class="line" id="addM" style="margin-top:8px"><input name="n" placeholder="成员名字" maxlength="20" required><button>添加</button></form>
+      ${pieHtml(s, bal)}
       <h2>账目</h2>
       <div class="card">${s.expenses.map(e => `<button class="row" data-exp="${e.id}"><span class="grow">${esc(e.name)}
           <small>${name(e.payer)} 付 · ${e.transfer ? '还款' : Object.keys(e.parts).length + ' 人分摊'}</small></span>
@@ -112,6 +139,7 @@
         parts: { [t.to]: t.cents }, transfer: true, at: Date.now() });
       render();
     });
+    app.querySelectorAll('[data-pie]').forEach(b => b.onclick = () => { pieMode = b.dataset.pie; render(); });
     $('#addE').onclick = () => s.members.length ? editExpense(g, s) : toast('请先添加成员');
     $('#archive').onclick = () => {
       g.archived = !g.archived; delete g.autoArchived;

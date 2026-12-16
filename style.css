@@ -40,4 +40,12 @@ dialog label>input,dialog label>select{display:block;width:100%;margin-top:4px;c
 [hidden]{display:none!important}
 a{color:var(--brand)}
 .account{margin-top:12px}.account #syncAll{flex:2;width:auto;margin:0;min-width:0}.account #signOut{flex:1;padding-left:6px;padding-right:6px}
+.pie{padding:12px 14px}
+.pie svg{display:block;width:180px;height:180px;margin:10px auto}
+.pie .pt{font-size:6px;fill:var(--mute)}.pie .pv{font-size:9px;font-weight:700;fill:var(--fg);font-variant-numeric:tabular-nums}
+.seg{display:flex;gap:0}.seg button{flex:1;border-radius:0;padding:6px}.seg button:first-child{border-radius:10px 0 0 10px}.seg button:last-child{border-radius:0 10px 10px 0;border-left:0}
+.seg button.on{background:var(--brand);border-color:var(--brand);color:var(--card);font-weight:600}
+.lg .grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.lg{display:flex;align-items:center;gap:8px;padding:4px 0}.lg i{width:12px;height:12px;border-radius:3px;flex:none}
+.pct{width:44px;text-align:right;color:var(--mute)}
 summary{margin:20px 0 6px;font-size:14px;color:var(--mute);cursor:pointer}
